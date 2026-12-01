@@ -48,11 +48,13 @@ def loadModel(key, modelName):
     global models
     global currentSettings
     if key in models:
-        old = models[key]
         oldSetting = currentSettings[key]
+        if oldSetting == modelName:
+            return False
+        old = models[key]
     else:
-        old = None
         oldSetting = None
+        old = None
     try:
         models[key] = loadModelFunctions[key](modelName, cache_dir=directory)
         currentSettings[key] = modelName
