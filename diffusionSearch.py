@@ -5,6 +5,8 @@
 #   "torch >= 2.6",
 #   "transformers",
 #   "diffusers",
+#   "torchvision",
+#   "sentence-transformers",
 #   "accelerate",
 # ]
 # [[tool.uv.index]]
@@ -21,6 +23,7 @@
 
 import transformers
 import diffusers
+import sentence_transformers
 import json
 import os
 from pathlib import Path
@@ -36,9 +39,11 @@ models = {}
 currentSettings = {}
 loadModelFunctions = { 
     "Text To Text": (transformers.AutoModelForImageTextToText.from_pretrained,
-                          transformers.AutoModelForCausalLM.from_pretrained),
+                        transformers.AutoModelForCausalLM.from_pretrained),
     "Text To Image": diffusers.StableDiffusionPipeline.from_pretrained,
-    "Image To Text": transformers.AutoModelForImageTextToText.from_pretrained
+    "Image To Text": transformers.AutoModelForImageTextToText.from_pretrained,
+    "Text Comparison" : lambda model, cache_dir:
+                    (sentence_transformers.SentenceTransformer(model,cache_folder = cache_dir))
 }
 directory = None
 currentProfile = "default"
@@ -243,7 +248,8 @@ if currentProfile not in profiles:
     profiles[currentProfile] = {
         "Text To Text": "gpt2",
         "Text To Image": "stable-diffusion-v1-5/stable-diffusion-v1-5",
-        "Image To Text": "Qwen/Qwen2.5-VL-3B-Instruct"
+        "Image To Text": "Qwen/Qwen2.5-VL-3B-Instruct",
+        "Text Comparison" : "sentence-transformers/all-MiniLM-L6-v2"
     }
 if directoryFile.is_file():
     loadDirectory()
@@ -256,7 +262,8 @@ if loadProfileModels(currentProfile):
     currentSettings = {
         "Text To Text": None,
         "Text To Image": None,
-        "Image To Text": None
+        "Image To Text": None,
+        "Text Comparison" : None
     }
     while None in currentSettings.values():
         userInput = input("S: Settings P: Profiles D: Model Directory\n")
@@ -290,8 +297,4 @@ while True:
     elif userInput.lower() == "d":
         directoryPage()
         continue
-    try:
-        transformerModel = loadModel(currentSettings["transformer model"])
-    except:
-        print(f"Error loading model")
 
