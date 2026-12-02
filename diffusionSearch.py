@@ -1,4 +1,26 @@
+# /// script
+# requires-python = ">=3.11,<3.15"
+# dependencies = [
+#   "nvidia-smi",
+#   "torch >= 2.6",
+#   "transformers",
+#   "diffusers",
+#   "accelerate",
+# ]
+# [[tool.uv.index]]
+# name = "pytorch-cuda"
+# url = "https://download.pytorch.org/whl/cu128"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = { index = "pytorch-cuda" }
+# ///
+
+
+
+
 import transformers
+import diffusers
 import json
 import os
 from pathlib import Path
@@ -13,7 +35,8 @@ profiles = {}
 models = {}
 currentSettings = {}
 loadModelFunctions = { 
-    "transformer model": transformers.AutoModel.from_pretrained
+    "transformer model": transformers.AutoModel.from_pretrained,
+    "diffusion model": diffusers.StableDiffusionPipeline.from_pretrained
 }
 directory = None
 currentProfile = "default"
@@ -56,7 +79,7 @@ def loadModel(key, modelName):
         oldSetting = None
         old = None
     try:
-        models[key] = loadModelFunctions[key](modelName, cache_dir=directory)
+        models[key] = loadModelFunctions[key](modelName, cache_dir=directory).to("cuda")
         currentSettings[key] = modelName
         return False
     except Exception as e:
@@ -98,6 +121,8 @@ def settingsPage():
             for i, (key, value) in enumerate(printedSettings.items()):
                 print(f"{i + 1}. {key}: {value}")
             userInput = input()
+            if userInput == "^C":
+                break
             if userInput.lower() == "e":
                 break
             if userInput.isdigit():
@@ -126,6 +151,8 @@ def profilesPage():
                 print(f"{'*' if profile == currentProfile else ''}{i + 1}. {profile}")
             print("N: New Profile")
             userInput = input()
+            if userInput == "^C":
+                break
             if userInput.lower() == "e":
                 break
             if userInput.lower() == "n":
@@ -142,6 +169,8 @@ def profilesPage():
                         print(f"Selected profile: {selectedProfile}")
                         print("S: Save L: Load")
                         profileInput = input()
+                        if userInput == "^C":
+                            break
                         if profileInput.lower() == "s":
                             profiles[selectedProfile] = currentSettings.copy()
                             saveProfiles()
@@ -164,6 +193,8 @@ def directoryPage():
         clearConsole()
         print(f"Current model directory: {directory}")
         print("E: Exit")
+        if userInput == "^C":
+            break
         userInput = input("New Directory: ")
         if userInput.lower() == "e":
             break
@@ -177,7 +208,8 @@ if saveFile.is_file():
     loadProfiles()
 if currentProfile not in profiles:
     profiles[currentProfile] = {
-        "transformer model": "gpt2"
+        "transformer model": "gpt2",
+        "diffusion model": "stable-diffusion-v1-5/stable-diffusion-v1-5"
     }
 if directoryFile.is_file():
     loadDirectory()
@@ -189,6 +221,8 @@ directory.parent.mkdir(parents=True, exist_ok=True)
 if loadProfileModels(currentProfile):
     while True:
         userInput = input("S: Settings P: Profiles D: Model Directory\n")
+        if userInput == "^C":
+            break
         if userInput.lower() == "s":
             settingsPage()
             break
@@ -206,6 +240,8 @@ if loadProfileModels(currentProfile):
 #main loop
 while True:
     userInput = input("S: Settings P: Profiles D: Model Directory\nenter a prompt: ")
+    if userInput == "^C":
+        break
     if userInput.lower() == "s":
         settingsPage()
         continue
