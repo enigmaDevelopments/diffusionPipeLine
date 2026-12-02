@@ -35,11 +35,14 @@ profiles = {}
 models = {}
 currentSettings = {}
 loadModelFunctions = { 
-    "transformer model": transformers.AutoModel.from_pretrained,
-    "diffusion model": diffusers.StableDiffusionPipeline.from_pretrained
+    "Text To Text": (transformers.AutoModelForImageTextToText.from_pretrained,
+                          transformers.AutoModelForCausalLM.from_pretrained),
+    "Text To Image": diffusers.StableDiffusionPipeline.from_pretrained,
+    "Image To Text": transformers.AutoModelForImageTextToText.from_pretrained
 }
 directory = None
 currentProfile = "default"
+toDelete = []
 
 #helper functions
 def clearConsole():
@@ -47,6 +50,7 @@ def clearConsole():
 def loadProfiles():
     global saveFile
     global profiles
+    global imageModels
     with open(saveFile, "r") as file:
         profiles = json.load(file)
 def saveProfiles():
@@ -70,20 +74,42 @@ def loadModel(key, modelName):
     global directory
     global models
     global currentSettings
-    if key in models:
+    global toDelete
+    old = None
+    oldSetting = None
+    if key in currentSettings:
         oldSetting = currentSettings[key]
         if oldSetting == modelName:
             return False
-        old = models[key]
-    else:
-        oldSetting = None
-        old = None
+        if currentSettings[key] in models:
+            old = models[key]
+        
+    oldToDelete = toDelete.copy()
     try:
-        models[key] = loadModelFunctions[key](modelName, cache_dir=directory).to("cuda")
+
+        function = loadModelFunctions[key]
+        if key == "Text To Text" or key == "Image To Text":
+            config = transformers.AutoConfig.from_pretrained(modelName, cache_dir=directory)
+            if config.model_type not in transformers.models.auto.modeling_auto.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES:
+                if key == "Image To Text":
+                    raise ValueError(f"Model {modelName} is not an image-to-text model.")
+                function = loadModelFunctions[key][1]
+            elif key == "Text To Text":
+                function = loadModelFunctions[key][0]
+            if old is not None:
+                models[oldSetting][0] -= 1
+                if models[oldSetting][0] <= 0:
+                    toDelete.append(oldSetting)
+            if modelName in models:
+                models[modelName][0] += 1
+                return False
+
+        models[modelName] = [1, function(modelName, cache_dir=directory).to("cuda")]
         currentSettings[key] = modelName
         return False
     except Exception as e:
         print(f"Error loading model: {e}")
+        toDelete = oldToDelete
         models[key] = old
         currentSettings[key] = oldSetting
         return True
@@ -92,6 +118,7 @@ def loadModels(changes):
     isError = False
     for key, value in changes.items():
         isError |= loadModel(key, value)
+    toDelete.clear()
     return isError
 def loadProfileModels(profileName):
     global currentSettings
@@ -106,11 +133,13 @@ def loadProfileModels(profileName):
             models = oldModels
             currentSettings = oldSettings
             return True
+    toDelete.clear()
     return False
 
     
 def settingsPage():
     global currentSettings
+    global currentProfile
     clearConsole()
     while True:
         changes = {}
@@ -134,6 +163,9 @@ def settingsPage():
                     printedSettings[selectedKey] = newValue
             clearConsole()
         clearConsole()
+        if len(changes) == 0:
+            break
+        currentProfile = None
         if not loadModels(changes):
             break
     
@@ -142,6 +174,7 @@ def profilesPage():
     global profiles
     global currentProfile
     oldProfile = currentProfile
+    changed = False
     clearConsole()
     while True:
         while True:
@@ -176,12 +209,12 @@ def profilesPage():
                             saveProfiles()
                             break
                         elif profileInput.lower() == "l":
-                            currentSettings = profiles[selectedProfile]
                             currentProfile = selectedProfile
+                            changed = True
                             break
             clearConsole()
         clearConsole()
-        if currentProfile == oldProfile:
+        if currentProfile == oldProfile or not changed:
             break           
         if not loadProfileModels(currentProfile):
             break
@@ -208,8 +241,9 @@ if saveFile.is_file():
     loadProfiles()
 if currentProfile not in profiles:
     profiles[currentProfile] = {
-        "transformer model": "gpt2",
-        "diffusion model": "stable-diffusion-v1-5/stable-diffusion-v1-5"
+        "Text To Text": "gpt2",
+        "Text To Image": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+        "Image To Text": "Qwen/Qwen2.5-VL-3B-Instruct"
     }
 if directoryFile.is_file():
     loadDirectory()
@@ -219,7 +253,12 @@ directory.parent.mkdir(parents=True, exist_ok=True)
 
 
 if loadProfileModels(currentProfile):
-    while True:
+    currentSettings = {
+        "Text To Text": None,
+        "Text To Image": None,
+        "Image To Text": None
+    }
+    while None in currentSettings.values():
         userInput = input("S: Settings P: Profiles D: Model Directory\n")
         if userInput == "^C":
             break
