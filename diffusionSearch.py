@@ -8,6 +8,7 @@
 #   "torchvision",
 #   "sentence-transformers",
 #   "accelerate",
+#   "genaibook",
 # ]
 # [[tool.uv.index]]
 # name = "pytorch-cuda"
@@ -28,6 +29,9 @@ import os
 from pathlib import Path
 import subprocess
 import random
+import concurrent.futures
+import threading
+from genaibook.core import get_device
 
 #global variables
 os.chdir(Path(__file__).parent)
@@ -49,6 +53,7 @@ loadModelFunctions = {
 directory = None
 currentProfile = "default"
 toDelete = []
+device = get_device()
 
 #helper functions
 def clearConsole():
@@ -95,8 +100,10 @@ def loadModel(key, modelName):
         function = loadModelFunctions[key][0]
         currentSettings[key] = modelName
         if key == "Text To Text" or key == "Image To Text":
+            imageModel = True
             config = transformers.AutoConfig.from_pretrained(modelName, cache_dir=directory)
             if config.model_type not in transformers.models.auto.modeling_auto.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES:
+                imageModel = False
                 if key == "Image To Text":
                     raise ValueError(f"Model {modelName} is not an image-to-text model.")
                 function = loadModelFunctions[key][1]
@@ -107,9 +114,16 @@ def loadModel(key, modelName):
             if modelName in models:
                 models[modelName][2] += 1
                 return False
-        models[modelName] = function[0](modelName, cache_dir=directory).to("cuda")
+        models[modelName] = function[0](modelName, cache_dir=directory).to(device)
         if key == "Text To Text" or key == "Image To Text":
-            models[modelName] = [models[modelName], function[1](modelName, cache_dir=directory),1]
+            imageModel
+            tokenizer = function[1](modelName, cache_dir=directory)
+            models[modelName] = [models[modelName], tokenizer, 1]
+            if imageModel:
+                tokenizer = tokenizer.tokenizer
+            tokenizer.padding_side = "left"
+            if tokenizer.pad_token is None and tokenizer.eos_token is not None:
+                tokenizer.pad_token = tokenizer.eos_token
         return False
     except Exception as e:
         print(f"Error loading model: {e}")
@@ -237,7 +251,7 @@ def directoryPage():
     directory.parent.mkdir(parents=True, exist_ok=True)
 
 #pipeline functions
-def getPropt(input):
+def getPrompt(input):
     prompts = (("You will be given a prompt made by a user, you will read the prompt and after " 
                 "\"New prompt: \" you will right a more clear propt for a image generator.\n"),
                "A user will give you prompts remake them into something a image generater will be albe to use.\n",
@@ -248,8 +262,8 @@ def getPropt(input):
              "the image should apperare human generated, and use traditional oil painting simulare to"
              "the works of  Vincent van Gogh, Leonardo da Vinci, Claude Monet, ect. Do not make the humaniod"
              "Do not make the cat scifi or fantacy. Make oil painting of a real life cat. "),
-            ("Orignal prompt: Give me a relistic image of a 3 pool balls\nNew prompt: ") 
-            ("Create an image of pool balls. There should be exactly 3 of them, use a relistic"
+            ("Orignal prompt: Give me a relistic image of a 3 pool balls\nNew prompt: " 
+             "Create an image of pool balls. There should be exactly 3 of them, use a relistic"
              "style as if the image was taken by a camera. Give a relistic backdrop for the balls"
              "such as a pool table. Use good lighting and compotion but dont make it look profetional"
              "make it looks like it was taken by a average person with a phone. "),
@@ -277,15 +291,70 @@ def getPropt(input):
              "vintage trask can with limbs like hardware rather than sleek modern "
              "sci-fi or dystopian armor. ")
             )
-    gradingCryteria = ("The image will be judged on the visual asstectics of the image "
-                        "the likley-hood its ai generated (more likly is bad) "
-                        "and the adherence to the prompt.\n") 
-    return f"{random.choice(prompts)}{random.choice["",gradingCryteria]}{"\n".join(random.sample(shots, k = random.int(0, len(shots))))}\nOriginal prompt: {input}\nNew prompt: "
+    gradingCryteria = ("The image will be judged by a human on the visual asstectics "
+                       "of the image the likley-hood its ai generated (more likly is bad) "
+                       "and the adherence to the prompt.\n") 
+    return f"{random.choice(prompts)}{random.choice(["",gradingCryteria])}{"\n".join(random.sample(shots, k = random.randint(0, len(shots))))}\nOriginal prompt: {input}\nNew prompt: "
 
-
-def pipeLine():
+lock = threading.Lock()
+def generateDiffustionPrompt(input):
     global currentSettings
     global models
+    global lock
+    model = models[currentSettings["Text To Text"]]
+    prompts = []
+    for _ in range(50):
+        prompts.append(getPrompt(input))
+    with lock:
+        tokens = model[1](prompts,        
+                          return_tensors="pt",
+                          padding=True,
+                          truncation=True).to(device)
+        ran = random.random()
+        if ran < 0.05:
+            out = model[0].generate(**tokens, max_new_tokens=64)
+        elif ran < 0.2875:
+            out = model[0].generate(
+                **tokens,
+                num_beams=random.randint(2,3),
+                repetition_penalty=random.random() + 1,
+                max_new_tokens=64
+            )
+        elif ran < 0.64375:
+            out = model[0].generate(
+                **tokens,
+                do_sample=True,
+                temperature=random.random() ** 3 * 2 + random.random() * .5 + .05,
+                max_new_tokens=64,
+                top_k=int((1-(random.random() ** 2)) * 100)
+            )
+        else:
+            out = model[0].generate(
+                **tokens,
+                do_sample=True,
+                temperature=random.random() ** 3 * 2 + random.random() * .5 + .05,
+                max_new_tokens=64,
+                top_p=(random.random() + 9) * .1 
+            )
+    inputLen = tokens["input_ids"].shape[1]
+    ids = out[:, inputLen:]
+    kasjhdbnf = [text.strip() for text in model[1].batch_decode(ids, skip_special_tokens=True)]
+    print(kasjhdbnf)
+    return kasjhdbnf
+
+    
+
+def pipeLine(input):
+    global currentSettings
+    global models
+    results = []
+    models[currentSettings["Text To Text"]][1].padding_side="left"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(generateDiffustionPrompt, input) 
+                   for _ in range(3)]
+        for future in concurrent.futures.as_completed(futures):
+            results.extend(future.result())
+    return results
 
     
 
@@ -337,4 +406,5 @@ while True:
     elif userInput.lower() == "d":
         directoryPage()
         continue
+    print(pipeLine(userInput))
 
