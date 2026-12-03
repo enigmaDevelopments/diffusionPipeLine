@@ -1,14 +1,12 @@
 # /// script
 # requires-python = ">=3.11,<3.15"
 # dependencies = [
-#   "nvidia-smi",
 #   "torch >= 2.6",
 #   "transformers",
 #   "diffusers",
 #   "torchvision",
 #   "sentence-transformers",
 #   "accelerate",
-#   "genaibook",
 # ]
 # [[tool.uv.index]]
 # name = "pytorch-cuda"
@@ -21,7 +19,8 @@
 
 
 
-
+import gc
+import torch
 import transformers
 import diffusers
 import json
@@ -31,7 +30,6 @@ import subprocess
 import random
 import concurrent.futures
 import threading
-from genaibook.core import get_device
 
 #global variables
 os.chdir(Path(__file__).parent)
@@ -52,8 +50,7 @@ loadModelFunctions = {
 }
 directory = None
 currentProfile = "default"
-toDelete = []
-device = get_device()
+
 
 #helper functions
 def clearConsole():
@@ -85,17 +82,13 @@ def loadModel(key, modelName):
     global directory
     global models
     global currentSettings
-    global toDelete
-    old = None
     oldSetting = None
+
     if key in currentSettings:
         oldSetting = currentSettings[key]
         if oldSetting == modelName:
             return False
-        if currentSettings[key] in models:
-            old = models[currentSettings[key]]
         
-    oldToDelete = toDelete.copy()
     try:
         function = loadModelFunctions[key][0]
         currentSettings[key] = modelName
@@ -107,17 +100,20 @@ def loadModel(key, modelName):
                 if key == "Image To Text":
                     raise ValueError(f"Model {modelName} is not an image-to-text model.")
                 function = loadModelFunctions[key][1]
-            if old is not None:
-                models[oldSetting][2] -= 1
-                if models[oldSetting][2] <= 0:
-                    toDelete.append(oldSetting)
+            if oldSetting is not None:
+                if oldSetting in models:
+                    models[oldSetting][2] -= 1
+                    if models[oldSetting][2] <= 0: 
+                        del models[oldSetting]
             if modelName in models:
                 models[modelName][2] += 1
                 return False
-        models[modelName] = function[0](modelName, cache_dir=directory).to(device)
+        elif oldSetting is not None:
+            del models[oldSetting]
+        dtype = torch.bfloat16
+        models[modelName] = function[0](modelName, cache_dir=directory, dtype= dtype).to("cuda")
         if key == "Text To Text" or key == "Image To Text":
-            imageModel
-            tokenizer = function[1](modelName, cache_dir=directory)
+            tokenizer = function[1](modelName, cache_dir=directory, dtype= dtype)
             models[modelName] = [models[modelName], tokenizer, 1]
             if imageModel:
                 tokenizer = tokenizer.tokenizer
@@ -127,36 +123,32 @@ def loadModel(key, modelName):
         return False
     except Exception as e:
         print(f"Error loading model: {e}")
-        toDelete = oldToDelete
-        models[key] = old
-        currentSettings[key] = oldSetting
+        if oldSetting is not None:
+            if oldSetting in models:
+                if models[oldSetting][2] < 1:
+                    del models[oldSetting]
+        currentSettings[key] = None
         return True
 def loadModels(changes):
     global currentSettings
     isError = False
     for key, value in changes.items():
         isError |= loadModel(key, value)
-    for delete in toDelete:
-        del models[delete]
-    toDelete.clear()
+    gc.collect()
+    torch.cuda.empty_cache()
     return isError
 def loadProfileModels(profileName):
     global currentSettings
     global profiles
-    global models
 
-    oldModels = models.copy()
     oldSettings = currentSettings.copy()
 
     for key, value in profiles[profileName].items():
         if (loadModel(key, value)):
-            models = oldModels
-            currentSettings = oldSettings
-            toDelete.clear()
+            loadModels(oldSettings)
             return True
-    for delete in toDelete:
-        del models[delete]
-    toDelete.clear()
+    gc.collect()
+    torch.cuda.empty_cache()
     return False
 
     
@@ -249,6 +241,15 @@ def directoryPage():
         directory = Path(userInput) / "models"
         saveDirectory()
     directory.parent.mkdir(parents=True, exist_ok=True)
+def brokenPage():
+    while None in currentSettings.values():
+        userInput = input("S: Settings P: Profiles D: Model Directory\n")
+        if userInput.lower() == "s":
+            settingsPage()
+        elif userInput.lower() == "p":
+            profilesPage()
+        elif userInput.lower() == "d":
+            directoryPage()
 
 #pipeline functions
 def getPrompt(input):
@@ -297,50 +298,51 @@ def getPrompt(input):
     return f"{random.choice(prompts)}{random.choice(["",gradingCryteria])}{"\n".join(random.sample(shots, k = random.randint(0, len(shots))))}\nOriginal prompt: {input}\nNew prompt: "
 
 lock = threading.Lock()
+semaphore = threading.BoundedSemaphore(2)
 def generateDiffustionPrompt(input):
     global currentSettings
     global models
     global lock
     model = models[currentSettings["Text To Text"]]
     prompts = []
-    for _ in range(50):
-        prompts.append(getPrompt(input))
-    with lock:
-        tokens = model[1](prompts,        
-                          return_tensors="pt",
-                          padding=True,
-                          truncation=True).to(device)
+    with semaphore:
+        for _ in range(50):
+            prompts.append(getPrompt(input))
+        tokens = model[1](text = prompts,        
+            return_tensors="pt",
+            padding=True,
+            truncation=True).to("cuda")
         ran = random.random()
-        if ran < 0.05:
-            out = model[0].generate(**tokens, max_new_tokens=64)
-        elif ran < 0.2875:
-            out = model[0].generate(
-                **tokens,
-                num_beams=random.randint(2,3),
-                repetition_penalty=random.random() + 1,
-                max_new_tokens=64
-            )
-        elif ran < 0.64375:
-            out = model[0].generate(
-                **tokens,
-                do_sample=True,
-                temperature=random.random() ** 3 * 2 + random.random() * .5 + .05,
-                max_new_tokens=64,
-                top_k=int((1-(random.random() ** 2)) * 100)
-            )
-        else:
-            out = model[0].generate(
-                **tokens,
-                do_sample=True,
-                temperature=random.random() ** 3 * 2 + random.random() * .5 + .05,
-                max_new_tokens=64,
-                top_p=(random.random() + 9) * .1 
-            )
-    inputLen = tokens["input_ids"].shape[1]
-    ids = out[:, inputLen:]
-    kasjhdbnf = [text.strip() for text in model[1].batch_decode(ids, skip_special_tokens=True)]
-    print(kasjhdbnf)
-    return kasjhdbnf
+        with lock:
+            tokens = tokens.to("cuda")
+            if ran < 0.05:
+                out = model[0].generate(**tokens, max_new_tokens=64)
+            elif ran < 0.2875:
+                out = model[0].generate(
+                    **tokens,
+                    num_beams=random.randint(2,3),
+                    repetition_penalty=random.random() + 1,
+                    max_new_tokens=64
+                )
+            elif ran < 0.64375:
+                out = model[0].generate(
+                    **tokens,
+                    do_sample=True,
+                    temperature=random.random() ** 3 * 2 + random.random() * .5 + .05,
+                    max_new_tokens=64,
+                    top_k=int((1-(random.random() ** 2)) * 100)
+                )
+            else:
+                out = model[0].generate(
+                    **tokens,
+                    do_sample=True,
+                    temperature=random.random() ** 3 * 2 + random.random() * .5 + .05,
+                    max_new_tokens=64,
+                    top_p=(random.random() + 9) * .1 
+                )
+        inputLen = tokens["input_ids"].shape[1]
+        ids = out[:, inputLen:]
+        return [text.strip() for text in model[1].batch_decode(ids, skip_special_tokens=True)]
 
     
 
@@ -354,7 +356,7 @@ def pipeLine(input):
                    for _ in range(3)]
         for future in concurrent.futures.as_completed(futures):
             results.extend(future.result())
-    return results
+    
 
     
 
@@ -381,14 +383,7 @@ if loadProfileModels(currentProfile):
         "Text To Image": None,
         "Image To Text": None,
     }
-    while None in currentSettings.values():
-        userInput = input("S: Settings P: Profiles D: Model Directory\n")
-        if userInput.lower() == "s":
-            settingsPage()
-        elif userInput.lower() == "p":
-            profilesPage()
-        elif userInput.lower() == "d":
-            directoryPage()
+
     
 
 
@@ -396,6 +391,7 @@ if loadProfileModels(currentProfile):
 
 #main loop
 while True:
+    brokenPage()
     userInput = input("S: Settings P: Profiles D: Model Directory\nenter a prompt: ")
     if userInput.lower() == "s":
         settingsPage()
