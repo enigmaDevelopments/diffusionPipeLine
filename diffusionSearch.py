@@ -7,6 +7,7 @@
 #   "torchvision",
 #   "sentence-transformers",
 #   "accelerate",
+#   "IPython",
 # ]
 # [[tool.uv.index]]
 # name = "pytorch-cuda"
@@ -30,6 +31,8 @@ import subprocess
 import random
 import concurrent.futures
 import threading
+from IPython.display import display
+import math
 
 #global variables
 os.chdir(Path(__file__).parent)
@@ -285,7 +288,7 @@ def generationSettingsPage():
             idx = int(userInput) - 1
             if 0 <= idx < len(generationSettings):
                 key, value = list(generationSettings.items())[idx]
-                if key is not "Load In Sequence":
+                if key != "Load In Sequence":
                     newVaule = input(f"New value for {key}: ")
                     if newVaule.isdigit():
                         generationSettings[key] = int(newVaule)
@@ -359,14 +362,14 @@ def getPrompt(input):
 
 lock = threading.Lock()
 semaphore = threading.BoundedSemaphore(2)
-def generateDiffustionPrompt(input):
+def generateDiffustionPrompt(input, batches):
     global currentSettings
     global models
     global lock
     model = models[currentSettings["Text To Text"]]
     prompts = []
     with semaphore:
-        for _ in range(50):
+        for _ in range(batches):
             prompts.append(getPrompt(input))
         tokens = model[1](text = prompts,        
             return_tensors="pt",
@@ -410,17 +413,32 @@ def generateDiffustionPrompt(input):
 def pipeLine(input):
     global currentSettings
     global models
-    results = []
-    models[currentSettings["Text To Text"]][1].padding_side="left"
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(generateDiffustionPrompt, input) 
-                   for _ in range(3)]
-        for future in concurrent.futures.as_completed(futures):
-            results.extend(future.result())
-    
-    
+    global generationSettings
+    totalImages = generationSettings["Total Images"]
+    textBatch = generationSettings["Text Batch"]
+    imageBatch = generationSettings["Image Batch"]
 
-    
+    prompts = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(generateDiffustionPrompt, input, min((i+1)*textBatch,totalImages) - (i*textBatch)) 
+                   for i in range(math.ceil(totalImages / textBatch))]
+        for future in concurrent.futures.as_completed(futures):
+            prompts.extend(future.result())
+    random.shuffle(prompts)
+    images = []
+    for i in range(math.ceil(totalImages / imageBatch)):
+        usedprompts = prompts[i*imageBatch:min((i+1)*imageBatch,totalImages)]
+        out = models[currentSettings["Text To Image"]](
+               prompt = usedprompts,
+               num_inference_steps=random.randint(10,50),
+               guidance_scale=random.random() * 10 + 5
+        ).images
+        images.extend(out)
+    prompts = None
+    for image in images:
+        display(image)
+
+
 
 
 #setup
@@ -437,7 +455,7 @@ if currentProfile not in profiles:
     generationProfiles["defult"] = {
         "Total Images": 200,
         "Text Batch": 25,
-        "Image Batch": 10,
+        "Image Batch": 40,
         "Load In Sequence" : False
     }
 
@@ -476,5 +494,5 @@ while True:
     elif userInput.lower() == "d":
         directoryPage()
         continue
-    print(pipeLine(userInput))
+    pipeLine(userInput)
 
