@@ -316,6 +316,12 @@ def brokenPage():
 
 #pipeline functions
 def getPrompt(input):
+    global models
+    global currentSettings
+    tokenizer = models[currentSettings["Text To Text"]][1]
+    if hasattr(tokenizer, "tokenizer"):
+        tokenizer = tokenizer.tokenizer
+    EOS = tokenizer.eos_token 
     prompts = (("You will be given a prompt made by a user, you will read the prompt and after " 
                 "\"New prompt: \" you will right a more clear propt for a image generator.\n"),
                "A user will give you prompts remake them into something a image generater will be albe to use.\n",
@@ -325,35 +331,35 @@ def getPrompt(input):
             ("Orignal prompt: An oil painting of a cat\nNew prompt: Make an image of a cat, "
              "the image should apperare human generated, and use traditional oil painting simulare to"
              "the works of  Vincent van Gogh, Leonardo da Vinci, Claude Monet, ect. Do not make the humaniod"
-             "Do not make the cat scifi or fantacy. Make oil painting of a real life cat. "),
+             f"Do not make the cat scifi or fantacy. Make oil painting of a real life cat.{EOS}\n"),
             ("Orignal prompt: Give me a relistic image of a 3 pool balls\nNew prompt: " 
              "Create an image of pool balls. There should be exactly 3 of them, use a relistic"
              "style as if the image was taken by a camera. Give a relistic backdrop for the balls"
              "such as a pool table. Use good lighting and compotion but dont make it look profetional"
-             "make it looks like it was taken by a average person with a phone. "),
+             f"make it looks like it was taken by a average person with a phone.{EOS}\n"),
             ("Orignal prompt: gibe me a anime drawing of a tall gire with red hair and glasses\n"
              "New prompt: Create an image of tall girl girl with red hair and glasses. " 
              "Use a modern anime style without cloning the exact stlye of other artists. "
-             "Use cell shading with dark edges, Keep all line sizes and colors consistant. "),
+             f"Use cell shading with dark edges, Keep all line sizes and colors consistant.{EOS}\n"),
             ("Orignal prompt: Make a 16:9 image of a watterfall. Make it in the stle of a 3d model "
              "with a low polygon count. \nNew prompt: Make am image of a waterfall. "
              "The image should have a 16:9 aspect ratio. It should be in the style of an old "
              "3d video game with noticable pollygon gemoitry and low fidelity and streched "
              "textures. Make it look like it is a screen shot from an actal game. "
-             "Make somthing that looks like it is from the nintendo 64 and playstation 1 era. "),
+             f"Make somthing that looks like it is from the nintendo 64 and playstation 1 era.{EOS}\n"),
             ("Original prompt: Make a pixel art knight standing by a campfire\n"
              "New prompt: Create pixel art of a knight sitting beside a small campfire at dusk."
              "Use crisp, deliberate pixel blocks with a limited color palette and clear silhouettes, "
              "avoiding blurry AI smoothing or detailed modern shaders. "
              "keep the perspective flat with no warp on the pixels and "
              "the scene grounded in classic medieval gear and an ordinary forest "
-             "without fantasy magic or other unrelistic featrures. Make it look like a real screen shot"),
+             f"without fantasy magic or other unrelistic featrures. Make it look like a real screen shot.{EOS}\n"),
             ("Original prompt: Draw a retro comic book robot standing in a junkyard\nNew prompt:"
              "Create a comic book illustration of a robot standing in a junkyard. "
              "Use bold ink outlines, halftone dot shading, and a classic 1950s color palette "
              "with consistent line weights across the whole scene. Keep the robot looking like "
              "vintage trask can with limbs like hardware rather than sleek modern "
-             "sci-fi or dystopian armor. ")
+             "sci-fi or dystopian armor.{EOS}\n")
             )
     gradingCryteria = ("The image will be judged by a human on the visual asstectics "
                        "of the image the likley-hood its ai generated (more likly is bad) "
@@ -368,10 +374,13 @@ def generateDiffustionPrompt(input, batches):
     global lock
     model = models[currentSettings["Text To Text"]]
     prompts = []
+    tokenizer = models[currentSettings["Text To Text"]][1]
+    if hasattr(tokenizer, "tokenizer"):
+        tokenizer = tokenizer.tokenizer
     with semaphore:
         for _ in range(batches):
             prompts.append(getPrompt(input))
-        tokens = model[1](text = prompts,        
+        tokens = tokenizer(text = prompts,        
             return_tensors="pt",
             padding=True,
             truncation=True).to("cuda")
@@ -405,7 +414,9 @@ def generateDiffustionPrompt(input, batches):
                 )
         inputLen = tokens["input_ids"].shape[1]
         ids = out[:, inputLen:]
-        return [text.strip() for text in model[1].batch_decode(ids, skip_special_tokens=True)]
+        EOS = tokenizer.eos_token
+
+        return [text.split(EOS, 1)[0] for text in model[1].batch_decode(ids, skip_special_tokens=False)]
 
 
     
@@ -425,6 +436,7 @@ def pipeLine(input):
         for future in concurrent.futures.as_completed(futures):
             prompts.extend(future.result())
     random.shuffle(prompts)
+    print(prompts)
     images = []
     for i in range(math.ceil(totalImages / imageBatch)):
         usedprompts = prompts[i*imageBatch:min((i+1)*imageBatch,totalImages)]
@@ -455,7 +467,7 @@ if currentProfile not in profiles:
     generationProfiles["defult"] = {
         "Total Images": 200,
         "Text Batch": 25,
-        "Image Batch": 40,
+        "Image Batch": 10,
         "Load In Sequence" : False
     }
 
