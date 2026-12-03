@@ -36,9 +36,13 @@ os.chdir(Path(__file__).parent)
 appDataPath = Path(os.getenv("LOCALAPPDATA")) / "enigmaDevelopments" / "diffusionPipeLine"
 saveFile = appDataPath / "settings.json"
 directoryFile = appDataPath/"dir"
+gernerationFile = appDataPath/"generationSettings.json"
+
 profiles = {}
 models = {}
 currentSettings = {}
+generationProfiles = {}
+generationSettings = {}
 loadModelFunctions = { 
     "Text To Text": ((transformers.AutoModelForImageTextToText.from_pretrained,
                         transformers.AutoProcessor.from_pretrained),
@@ -55,6 +59,17 @@ currentProfile = "default"
 #helper functions
 def clearConsole():
     subprocess.run('cls' if os.name == 'nt' else 'clear', shell=True)
+def loadGenerationSettings():
+    global gernerationFile
+    global generationProfiles
+    with open(gernerationFile, "r") as file:
+        generationProfiles = json.load(file)
+def saveGenerationSettings():
+    global gernerationFile
+    global generationProfiles
+    gernerationFile.parent.mkdir(parents=True, exist_ok=True)
+    with open(gernerationFile, "w") as file:
+        json.dump(generationProfiles, file)
 def loadProfiles():
     global saveFile
     global profiles
@@ -65,8 +80,8 @@ def saveProfiles():
     global saveFile
     global profiles
     saveFile.parent.mkdir(parents=True, exist_ok=True)
-    with open(saveFile, 'w') as f:
-        json.dump(profiles, f)
+    with open(saveFile, 'w') as file:
+        json.dump(profiles, file)
 def loadDirectory():
     global directoryFile
     global directory
@@ -76,8 +91,8 @@ def saveDirectory():
     global directoryFile
     global directory
     directoryFile.parent.mkdir(parents=True, exist_ok=True)
-    with open(directoryFile, 'w') as f:
-        f.write(str(directory))
+    with open(directoryFile, 'w') as file:
+        file.write(str(directory))
 def loadModel(key, modelName):
     global directory
     global models
@@ -93,6 +108,11 @@ def loadModel(key, modelName):
         function = loadModelFunctions[key][0]
         currentSettings[key] = modelName
         if key == "Text To Text" or key == "Image To Text":
+            if oldSetting is not None:
+                if oldSetting in models:
+                    models[oldSetting][2] -= 1
+                    if models[oldSetting][2] <= 0: 
+                        del models[oldSetting]
             imageModel = True
             config = transformers.AutoConfig.from_pretrained(modelName, cache_dir=directory)
             if config.model_type not in transformers.models.auto.modeling_auto.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES:
@@ -100,11 +120,6 @@ def loadModel(key, modelName):
                 if key == "Image To Text":
                     raise ValueError(f"Model {modelName} is not an image-to-text model.")
                 function = loadModelFunctions[key][1]
-            if oldSetting is not None:
-                if oldSetting in models:
-                    models[oldSetting][2] -= 1
-                    if models[oldSetting][2] <= 0: 
-                        del models[oldSetting]
             if modelName in models:
                 models[modelName][2] += 1
                 return False
@@ -186,6 +201,9 @@ def profilesPage():
     global currentSettings
     global profiles
     global currentProfile
+    global generationSettings
+    global generationProfiles
+
     oldProfile = currentProfile
     changed = False
     clearConsole()
@@ -202,7 +220,9 @@ def profilesPage():
             if userInput.lower() == "n":
                 newProfileName = input("Enter name: ")
                 profiles[newProfileName] = currentSettings.copy()
+                generationProfiles[newProfileName] = generationSettings.copy()
                 currentProfile = newProfileName
+                saveGenerationSettings()
                 saveProfiles()
             elif userInput.isdigit():
                 idx = int(userInput) - 1
@@ -211,15 +231,24 @@ def profilesPage():
                     while True:
                         clearConsole()
                         print(f"Selected profile: {selectedProfile}")
-                        print("S: Save L: Load")
+                        print("S: Save L: Load D: Delete E: Exit")
                         profileInput = input()
                         if profileInput.lower() == "s":
                             profiles[selectedProfile] = currentSettings.copy()
+                            saveGenerationSettings()
                             saveProfiles()
                             break
                         elif profileInput.lower() == "l":
                             currentProfile = selectedProfile
                             changed = True
+                            break
+                        elif profileInput.lower() == "d":
+                            del profiles[selectedProfile]
+                            del generationProfiles[selectedProfile]
+                            saveGenerationSettings()
+                            saveProfiles()
+                            break
+                        elif profileInput.lower() == "e":
                             break
             clearConsole()
         clearConsole()
@@ -241,6 +270,37 @@ def directoryPage():
         directory = Path(userInput) / "models"
         saveDirectory()
     directory.parent.mkdir(parents=True, exist_ok=True)
+def generationSettingsPage():
+    global generationSettings
+    clearConsole()
+    while True:
+        print("Current generation settings, enter number to select.")
+        print("E: Exit")
+        for i, (key, value) in enumerate(generationSettings.items()):
+            print(f"{i+1}. {key}: {value}")
+        userInput = input()
+        if userInput.lower() == "e":
+            break
+        elif userInput.isdigit():
+            idx = int(userInput) - 1
+            if 0 <= idx < len(generationSettings):
+                key, value = list(generationSettings.items())[idx]
+                if key is not "Load In Sequence":
+                    newVaule = input(f"New value for {key}: ")
+                    if newVaule.isdigit():
+                        generationSettings[key] = int(newVaule)
+                else:
+                    newVaule = input(f"New value for {key}(T/F): ")
+                    if newVaule.lower() == "t":
+                        generationSettings[key] = True
+                    elif newVaule.lower() == "f":
+                        generationSettings[key] = False
+
+        clearConsole()
+
+
+        
+
 def brokenPage():
     while None in currentSettings.values():
         userInput = input("S: Settings P: Profiles D: Model Directory\n")
@@ -344,6 +404,7 @@ def generateDiffustionPrompt(input):
         ids = out[:, inputLen:]
         return [text.strip() for text in model[1].batch_decode(ids, skip_special_tokens=True)]
 
+
     
 
 def pipeLine(input):
@@ -357,25 +418,35 @@ def pipeLine(input):
         for future in concurrent.futures.as_completed(futures):
             results.extend(future.result())
     
+    
 
     
 
 
 #setup
+if gernerationFile.is_file():
+    loadGenerationSettings()
 if saveFile.is_file():
     loadProfiles()
 if currentProfile not in profiles:
     profiles[currentProfile] = {
-        "Text To Text": "gpt2",
+        "Text To Text": "Qwen/Qwen2.5-VL-3B-Instruct",
         "Text To Image": "stable-diffusion-v1-5/stable-diffusion-v1-5",
         "Image To Text": "Qwen/Qwen2.5-VL-3B-Instruct",
     }
+    generationProfiles["defult"] = {
+        "Total Images": 200,
+        "Text Batch": 25,
+        "Image Batch": 10,
+        "Load In Sequence" : False
+    }
+
 if directoryFile.is_file():
     loadDirectory()
 else:
     directory = appDataPath / "models"
 directory.parent.mkdir(parents=True, exist_ok=True)
-
+generationSettings = generationProfiles["defult"]
 
 if loadProfileModels(currentProfile):
     currentSettings = {
@@ -392,12 +463,15 @@ if loadProfileModels(currentProfile):
 #main loop
 while True:
     brokenPage()
-    userInput = input("S: Settings P: Profiles D: Model Directory\nenter a prompt: ")
+    userInput = input("S: Settings G: Generation Settings P: Profiles D: Model Directory\nenter a prompt: ")
     if userInput.lower() == "s":
         settingsPage()
         continue
     elif userInput.lower() == "p":
         profilesPage()
+        continue
+    elif userInput.lower() == "g":
+        generationSettingsPage()
         continue
     elif userInput.lower() == "d":
         directoryPage()
