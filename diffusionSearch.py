@@ -439,7 +439,8 @@ def pipeLine(input):
     print(prompts)
     images = []
     for i in range(math.ceil(totalImages / imageBatch)):
-        usedprompts = prompts[i*imageBatch:min((i+1)*imageBatch,totalImages)]
+        usedprompts = prompts[:imageBatch]
+        prompts = prompts[imageBatch:]
         out = models[currentSettings["Text To Image"]](
                prompt = usedprompts,
                num_inference_steps=random.randint(10,50),
