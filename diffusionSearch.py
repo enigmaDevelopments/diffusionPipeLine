@@ -418,6 +418,32 @@ def generateDiffustionPrompt(input, batches):
 
         return [text.split(EOS, 1)[0] for text in model[1].batch_decode(ids, skip_special_tokens=False)]
 
+def gradeImage(images, prompt, numbers):
+    global models
+    global currentSettings
+    toTokenize = []
+    for image in images:
+        models[currentSettings["Image To Text"]][1].append({
+        "image": image,
+        "text_inputs": prompt 
+    })
+    tokens = models[currentSettings["Image To Text"]][1](toTokenize)
+    outputs = models[currentSettings["Image To Text"]][0](**tokens)
+    lastLogits = outputs.logits[:, -1, :]
+    bests = [(float("-inf"), None),(float("-inf"), None),(float("-inf"), None),None]
+    for image, row in zip(images, lastLogits):
+        score = 0
+        for i,num in enumerate(numbers):
+            score += i * row[num]
+        bests[3] = (score, image)
+        for i in range(2,-1,-1):
+            if bests[i][0] < bests[i+1][0]:
+                bests[i], bests[i+1] = bests[i+1], bests[i]
+            else:
+                break
+    del bests[4]
+    return bests
+
 
     
 
@@ -428,6 +454,7 @@ def pipeLine(input):
     totalImages = generationSettings["Total Images"]
     textBatch = generationSettings["Text Batch"]
     imageBatch = generationSettings["Image Batch"]
+    gradeBatch = generationSettings["Grade Batch"]
 
     prompts = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -438,7 +465,7 @@ def pipeLine(input):
     random.shuffle(prompts)
     print(prompts)
     images = []
-    for i in range(math.ceil(totalImages / imageBatch)):
+    for _ in range(math.ceil(totalImages / imageBatch)):
         usedprompts = prompts[:imageBatch]
         prompts = prompts[imageBatch:]
         out = models[currentSettings["Text To Image"]](
@@ -447,9 +474,32 @@ def pipeLine(input):
                guidance_scale=random.random() * 10 + 5
         ).images
         images.extend(out)
-    prompts = None
-    for image in images:
-        display(image)
+        usedprompts = None
+    bests = [(float("-inf"), None),(float("-inf"), None),(float("-inf"), None)]
+    prompt = models[currentSettings["Image To Text"]][1].tokenizer(
+        ("Look at the provided image, and grade or a scale of 1-5",
+        "using only 1 number as output. garde on 3 cryteria. A) "
+        f"Aherence to the propmt: {input}. B) The quality and "
+        "asstetics of the image and C) The liklyhood the image is"
+        "made by AI with more points the more likly it is to be human "
+        "made, there will be a mix of human and AI made images in the "
+        "grading pool."),
+        return_tensors="pt", padding=True, truncation=True)
+    nums = models[currentSettings["Image To Text"]][1].tokenizer.encode(("1","2","3","4","5"))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        for _ in range(math.ceil(totalImages / gradeBatch)):
+            usedImages = images[:gradeBatch]
+            images = images[gradeBatch:]
+            futures = [executor.submit(gradeImage, usedImages, prompt, nums)]
+        for future in concurrent.futures.as_completed(futures):
+            newBests = future.result()
+            for i in range(2,-1,-1):
+                bests[3] = newBests[j]
+                for j in range(2,-1,-1):
+                    if bests[j][0] < bests[j+1][0]:
+                        bests[j], bests[j+1] = bests[j+1], bests[j]
+                    else:
+                        break
 
 
 
@@ -469,6 +519,7 @@ if currentProfile not in profiles:
         "Total Images": 200,
         "Text Batch": 25,
         "Image Batch": 10,
+        "Grade Batch": 10,
         "Load In Sequence" : False
     }
 
