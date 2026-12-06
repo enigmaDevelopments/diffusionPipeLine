@@ -33,6 +33,8 @@ import concurrent.futures
 import threading
 from IPython.display import display
 import math
+from datetime import datetime
+
 
 #global variables
 os.chdir(Path(__file__).parent)
@@ -504,7 +506,6 @@ def pipeLine(input):
         for future in concurrent.futures.as_completed(futures):
             prompts.extend(future.result())
     random.shuffle(prompts)
-    print(prompts)
     images = []
     for _ in range(math.ceil(totalImages / imageBatch)):
         usedprompts = prompts[:imageBatch]
@@ -539,9 +540,9 @@ def pipeLine(input):
                         bests[j], bests[j+1] = bests[j+1], bests[j]
                     else:
                         break
-    imageDirectory.parent.mkdir(parents=True, exist_ok=True)
     for i, (_, img) in enumerate(bests):
-        img.save(imageDirectory / f"{input}-{i}.png")
+        if img is not None:
+            img.save(imageDirectory / f"{datetime.now().strftime("%Y%m%d_%H%M%S")}-{i+1}.png")
 
 
 
@@ -573,8 +574,8 @@ if imageDirectoryFile.is_file():
     loadImageDirectory()
 else:
     imageDirectory = appDataPath / "images"
-directory.parent.mkdir(parents=True, exist_ok=True)
-imageDirectoryFile.parent.mkdir(parents=True, exist_ok=True)
+directory.mkdir(parents=True, exist_ok=True)
+imageDirectory.mkdir(parents=True, exist_ok=True)
 generationSettings = generationProfiles["defult"]
 
 if loadProfileModels(currentProfile):
