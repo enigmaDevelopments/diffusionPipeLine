@@ -33,12 +33,14 @@ import concurrent.futures
 import threading
 from IPython.display import display
 import math
+from datetime import datetime
 
 #global variables
 os.chdir(Path(__file__).parent)
 appDataPath = Path(os.getenv("LOCALAPPDATA")) / "enigmaDevelopments" / "diffusionPipeLine"
 saveFile = appDataPath / "settings.json"
 directoryFile = appDataPath/"dir"
+imageDirectoryFile = appDataPath/"img"
 gernerationFile = appDataPath/"generationSettings.json"
 
 profiles = {}
@@ -56,6 +58,7 @@ loadModelFunctions = {
                         transformers.AutoProcessor.from_pretrained),)
 }
 directory = None
+imageDirectory = None
 currentProfile = "default"
 
 
@@ -96,6 +99,18 @@ def saveDirectory():
     directoryFile.parent.mkdir(parents=True, exist_ok=True)
     with open(directoryFile, 'w') as file:
         file.write(str(directory))
+def loadImageDirectory():
+    global imageDirectoryFile
+    global imageDirectory
+    with open(imageDirectoryFile, "r") as file:
+        imageDirectory = Path(file.read())
+def saveImageDirectory():
+    global imageDirectoryFile
+    global imageDirectory
+    directoryFile.parent.mkdir(parents=True, exist_ok=True)
+    with open(imageDirectoryFile, 'w') as file:
+        file.write(str(imageDirectory))
+    
 def loadModel(key, modelName):
     global directory
     global models
@@ -273,6 +288,18 @@ def directoryPage():
         directory = Path(userInput) / "models"
         saveDirectory()
     directory.parent.mkdir(parents=True, exist_ok=True)
+def imagedirectoryPage():
+    global imageDirectory
+    while True:
+        clearConsole()
+        print(f"Current image directory: {imageDirectory}")
+        print("E: Exit")
+        userInput = input("New Directory: ")
+        if userInput.lower() == "e":
+            break
+        imageDirectory = Path(userInput) / "models"
+        saveDirectory()
+    imageDirectory.parent.mkdir(parents=True, exist_ok=True)
 def generationSettingsPage():
     global generationSettings
     clearConsole()
@@ -451,6 +478,7 @@ def pipeLine(input):
     global currentSettings
     global models
     global generationSettings
+    global imageDirectory
     totalImages = generationSettings["Total Images"]
     textBatch = generationSettings["Text Batch"]
     imageBatch = generationSettings["Image Batch"]
@@ -500,6 +528,8 @@ def pipeLine(input):
                         bests[j], bests[j+1] = bests[j+1], bests[j]
                     else:
                         break
+    for i, (_, img) in enumerate(bests):
+        img.save(imageDirectory/ f"{datetime}-{input}-{i}")
 
 
 
@@ -527,7 +557,12 @@ if directoryFile.is_file():
     loadDirectory()
 else:
     directory = appDataPath / "models"
+if imageDirectoryFile.is_file():
+    loadImageDirectory()
+else:
+    imageDirectoryFile = appDataPath / "images"
 directory.parent.mkdir(parents=True, exist_ok=True)
+imageDirectoryFile.parent.mkdir(parents=True, exist_ok=True)
 generationSettings = generationProfiles["defult"]
 
 if loadProfileModels(currentProfile):
@@ -557,6 +592,9 @@ while True:
         continue
     elif userInput.lower() == "d":
         directoryPage()
+        continue
+    elif userInput.lower == "i":
+        imagedirectoryPage()
         continue
     pipeLine(userInput)
 
