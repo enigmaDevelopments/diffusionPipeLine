@@ -33,7 +33,6 @@ import concurrent.futures
 import threading
 from IPython.display import display
 import math
-from datetime import datetime
 
 #global variables
 os.chdir(Path(__file__).parent)
@@ -107,7 +106,7 @@ def loadImageDirectory():
 def saveImageDirectory():
     global imageDirectoryFile
     global imageDirectory
-    directoryFile.parent.mkdir(parents=True, exist_ok=True)
+    imageDirectoryFile.parent.mkdir(parents=True, exist_ok=True)
     with open(imageDirectoryFile, 'w') as file:
         file.write(str(imageDirectory))
     
@@ -448,13 +447,27 @@ def generateDiffustionPrompt(input, batches):
 def gradeImage(images, prompt, numbers):
     global models
     global currentSettings
-    toTokenize = []
-    for image in images:
-        models[currentSettings["Image To Text"]][1].append({
-        "image": image,
-        "text_inputs": prompt 
-    })
-    tokens = models[currentSettings["Image To Text"]][1](toTokenize)
+    toTokenize = [
+    (
+        {
+            "role": "user",
+            "content": [
+                {"type": "image"},
+                {"type": "text", "text": prompt},
+            ],
+        },
+    )
+    for _ in images]
+    prompts = [
+        models[currentSettings["Image To Text"]][1].apply_chat_template(msg, add_generation_prompt=True)
+        for msg in toTokenize
+    ]
+    tokens = models[currentSettings["Image To Text"]][1](
+        text=prompts,
+        images=images,
+        padding=True,
+        return_tensors="pt",
+    ).to("cuda")
     outputs = models[currentSettings["Image To Text"]][0](**tokens)
     lastLogits = outputs.logits[:, -1, :]
     bests = [(float("-inf"), None),(float("-inf"), None),(float("-inf"), None),None]
@@ -468,7 +481,7 @@ def gradeImage(images, prompt, numbers):
                 bests[i], bests[i+1] = bests[i+1], bests[i]
             else:
                 break
-    del bests[4]
+    del bests[3]
     return bests
 
 
@@ -503,16 +516,14 @@ def pipeLine(input):
         ).images
         images.extend(out)
         usedprompts = None
-    bests = [(float("-inf"), None),(float("-inf"), None),(float("-inf"), None)]
-    prompt = models[currentSettings["Image To Text"]][1].tokenizer(
-        ("Look at the provided image, and grade or a scale of 1-5",
+    bests = [(float("-inf"), None),(float("-inf"), None),(float("-inf"), None), None]
+    prompt = ("Look at the provided image, and grade or a scale of 1-5 "
         "using only 1 number as output. garde on 3 cryteria. A) "
         f"Aherence to the propmt: {input}. B) The quality and "
         "asstetics of the image and C) The liklyhood the image is"
         "made by AI with more points the more likly it is to be human "
         "made, there will be a mix of human and AI made images in the "
-        "grading pool."),
-        return_tensors="pt", padding=True, truncation=True)
+        "grading pool.")
     nums = models[currentSettings["Image To Text"]][1].tokenizer.encode(("1","2","3","4","5"))
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         for _ in range(math.ceil(totalImages / gradeBatch)):
@@ -522,14 +533,15 @@ def pipeLine(input):
         for future in concurrent.futures.as_completed(futures):
             newBests = future.result()
             for i in range(2,-1,-1):
-                bests[3] = newBests[j]
+                bests[3] = newBests[i]
                 for j in range(2,-1,-1):
                     if bests[j][0] < bests[j+1][0]:
                         bests[j], bests[j+1] = bests[j+1], bests[j]
                     else:
                         break
+    imageDirectory.parent.mkdir(parents=True, exist_ok=True)
     for i, (_, img) in enumerate(bests):
-        img.save(imageDirectory/ f"{datetime}-{input}-{i}")
+        img.save(imageDirectory / f"{input}-{i}.png")
 
 
 
@@ -560,7 +572,7 @@ else:
 if imageDirectoryFile.is_file():
     loadImageDirectory()
 else:
-    imageDirectoryFile = appDataPath / "images"
+    imageDirectory = appDataPath / "images"
 directory.parent.mkdir(parents=True, exist_ok=True)
 imageDirectoryFile.parent.mkdir(parents=True, exist_ok=True)
 generationSettings = generationProfiles["defult"]
