@@ -116,8 +116,10 @@ def loadModel(key, modelName):
     global directory
     global models
     global currentSettings
+    global generationSettings
+    if generationSettings["Before Use Location"] == "disk":
+        return False
     oldSetting = None
-
     if key in currentSettings:
         oldSetting = currentSettings[key]
         if oldSetting == modelName:
@@ -145,7 +147,7 @@ def loadModel(key, modelName):
         elif oldSetting is not None:
             del models[oldSetting]
         dtype = torch.bfloat16
-        models[modelName] = function[0](modelName, cache_dir=directory, dtype= dtype).to("cuda")
+        models[modelName] = function[0](modelName, cache_dir=directory, dtype= dtype).to("cuda" if generationSettings["Before Use Location"] == "vram" else "cpu")
         if key == "Text To Text" or key == "Image To Text":
             tokenizer = function[1](modelName, cache_dir=directory, dtype= dtype)
             models[modelName] = [models[modelName], tokenizer, 1]
@@ -303,6 +305,9 @@ def imagedirectoryPage():
     imageDirectory.parent.mkdir(parents=True, exist_ok=True)
 def generationSettingsPage():
     global generationSettings
+    global models
+    global currentSettings
+    oldLocation = generationSettings["Before Use Location"]
     clearConsole()
     while True:
         print("Current generation settings, enter number to select.")
@@ -316,31 +321,46 @@ def generationSettingsPage():
             idx = int(userInput) - 1
             if 0 <= idx < len(generationSettings):
                 key, value = list(generationSettings.items())[idx]
-                if key != "Load In Sequence":
+                if key != "Before Use Location":
                     newVaule = input(f"New value for {key}: ")
                     if newVaule.isdigit():
                         generationSettings[key] = int(newVaule)
                 else:
-                    newVaule = input(f"New value for {key}(T/F): ")
-                    if newVaule.lower() == "t":
-                        generationSettings[key] = True
-                    elif newVaule.lower() == "f":
-                        generationSettings[key] = False
-
+                    newVaule = input(f"New value for {key}:\n1.vram\n2.ram\n3.disk\n")
+                    if newVaule == "1":
+                        generationSettings[key] = "vram"
+                    elif newVaule == "2":
+                        generationSettings[key] = "ram"
+                    elif newVaule == "3":
+                        generationSettings[key] = "disk"
         clearConsole()
+    if oldLocation == generationSettings["Before Use Location"]:
+        return
+    models = {}
+    if generationSettings["Before Use Location"] == "vram":
+        loadModels(currentSettings)
 
 
         
 
 def brokenPage():
     while None in currentSettings.values():
-        userInput = input("S: Settings P: Profiles D: Model Directory\n")
+        userInput = input("S: Settings G: Generation Settings P: Profiles D: Model Directory\nenter a prompt: ")
         if userInput.lower() == "s":
             settingsPage()
+            continue
         elif userInput.lower() == "p":
             profilesPage()
+            continue
+        elif userInput.lower() == "g":
+            generationSettingsPage()
+            continue
         elif userInput.lower() == "d":
             directoryPage()
+            continue
+        elif userInput.lower == "i":
+            imagedirectoryPage()
+            continue
 
 #pipeline functions
 def getPrompt(input):
@@ -494,17 +514,40 @@ def pipeLine(input):
     global models
     global generationSettings
     global imageDirectory
+    global directory
     totalImages = generationSettings["Total Images"]
     textBatch = generationSettings["Text Batch"]
     imageBatch = generationSettings["Image Batch"]
     gradeBatch = generationSettings["Grade Batch"]
-
+    dtype = torch.bfloat16
+    if generationSettings["Before Use Location"] == "disk":
+        models = {}
+        config = transformers.AutoConfig.from_pretrained(currentSettings["Text To Text"], cache_dir=directory)
+        imageModel = config.model_type in transformers.models.auto.modeling_auto.MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES
+        index = 0 if imageModel else 1
+        models[currentSettings["Text To Text"]] = (loadModelFunctions["Text To Text"][index][0](currentSettings["Text To Text"], cache_dir=directory, dtype= dtype).to("cuda"),
+        loadModelFunctions["Text To Text"][index][1](currentSettings["Text To Text"], cache_dir=directory, dtype= dtype))
+        tokenizer = models[currentSettings["Text To Text"]][1]
+        if imageModel:
+            tokenizer = tokenizer.tokenizer
+        tokenizer.padding_side = "left"
+        if tokenizer.pad_token is None and tokenizer.eos_token is not None:
+            tokenizer.pad_token = tokenizer.eos_token
+    elif generationSettings["Before Use Location"] == "ram":
+        models[currentSettings["Text To Text"]] = models["Text To Text"].to("cuda")
     prompts = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(generateDiffustionPrompt, input, min((i+1)*textBatch,totalImages) - (i*textBatch)) 
                    for i in range(math.ceil(totalImages / textBatch))]
         for future in concurrent.futures.as_completed(futures):
             prompts.extend(future.result())
+    dtype = torch.bfloat16
+    if generationSettings["Before Use Location"] == "disk":
+        models = {}
+        models[currentSettings["Text To Image"]] = loadModelFunctions["Text To Image"][0][0](currentSettings["Text To Image"], cache_dir=directory, dtype= dtype).to("cuda")
+    elif generationSettings["Before Use Location"] == "ram":
+        models[currentSettings["Text To Text"]] = models["Text To Image"].to("cpu")
+        models[currentSettings["Text To Image"]] = models["Text To Image"].to("cuda")
     random.shuffle(prompts)
     images = []
     for _ in range(math.ceil(totalImages / imageBatch)):
@@ -517,6 +560,17 @@ def pipeLine(input):
         ).images
         images.extend(out)
         usedprompts = None
+    if generationSettings["Before Use Location"] == "disk":
+        models = {}
+        models[currentSettings["Image To Text"]] = (loadModelFunctions["Image To Text"][0][0](currentSettings["Image To Text"], cache_dir=directory, dtype= dtype).to("cuda"),
+        loadModelFunctions["Image To Text"][0][1](currentSettings["Image To Text"], cache_dir=directory, dtype= dtype))
+        tokenizer = models[currentSettings["Image To Text"]][1].tokenizer
+        tokenizer.padding_side = "left"
+        if tokenizer.pad_token is None and tokenizer.eos_token is not None:
+            tokenizer.pad_token = tokenizer.eos_token
+    elif generationSettings["Before Use Location"] == "ram":
+        models[currentSettings["Text To Image"]] = models["Text To Image"].to("cpu")
+        models[currentSettings["Image To Text"]] = models["Image To Text"].to("cuda")
     bests = [(float("-inf"), None),(float("-inf"), None),(float("-inf"), None), None]
     prompt = ("Look at the provided image, and grade or a scale of 1-5 "
         "using only 1 number as output. garde on 3 cryteria. A) "
@@ -563,7 +617,7 @@ if currentProfile not in profiles:
         "Text Batch": 25,
         "Image Batch": 10,
         "Grade Batch": 10,
-        "Load In Sequence" : False
+        "Before Use Location" : "vram"
     }
 
 if directoryFile.is_file():
