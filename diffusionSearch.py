@@ -7,7 +7,6 @@
 #   "torchvision",
 #   "sentence-transformers",
 #   "accelerate",
-#   "IPython",
 # ]
 # [[tool.uv.index]]
 # name = "pytorch-cuda"
@@ -16,6 +15,7 @@
 #
 # [tool.uv.sources]
 # torch = { index = "pytorch-cuda" }
+# torchvision = { index = "pytorch-cuda" }
 # ///
 
 
@@ -31,14 +31,13 @@ import subprocess
 import random
 import concurrent.futures
 import threading
-from IPython.display import display
 import math
 from datetime import datetime
 
 
 #global variables
 os.chdir(Path(__file__).parent)
-appDataPath = Path(os.getenv("LOCALAPPDATA")) / "enigmaDevelopments" / "diffusionPipeLine"
+appDataPath = (Path(os.getenv("LOCALAPPDATA")) if os.name == 'nt' else (Path.home() / ".local" / "share")) / "enigmaDevelopments" / "diffusionPipeLine"
 saveFile = appDataPath / "settings.json"
 directoryFile = appDataPath/"dir"
 imageDirectoryFile = appDataPath/"img"
