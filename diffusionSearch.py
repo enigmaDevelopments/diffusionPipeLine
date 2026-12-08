@@ -53,7 +53,7 @@ loadModelFunctions = {
                         transformers.AutoProcessor.from_pretrained),
                         (transformers.AutoModelForCausalLM.from_pretrained,
                         transformers.AutoTokenizer.from_pretrained)),
-    "Text To Image": ((diffusers.StableDiffusionPipeline.from_pretrained,),),
+    "Text To Image": ((diffusers.AutoPipelineForText2Image.from_pretrained,),),
     "Image To Text": ((transformers.AutoModelForImageTextToText.from_pretrained,
                         transformers.AutoProcessor.from_pretrained),)
 }
@@ -117,6 +117,8 @@ def loadModel(key, modelName):
     global currentSettings
     global generationSettings
     if generationSettings["Before Use Location"] == "disk":
+        currentSettings[key] = modelName
+        models = {}
         return False
     oldSetting = None
     if key in currentSettings:
@@ -174,14 +176,19 @@ def loadModels(changes):
     return isError
 def loadProfileModels(profileName):
     global currentSettings
+    global generationProfiles
+    global generationSettings
     global profiles
 
     oldSettings = currentSettings.copy()
-
+    oldGenerationSettings = generationSettings.copy()
+    generationSettings = generationProfiles[profileName]
     for key, value in profiles[profileName].items():
         if (loadModel(key, value)):
             loadModels(oldSettings)
+            generationSettings = generationSettings
             return True
+        
     gc.collect()
     torch.cuda.empty_cache()
     return False
@@ -344,7 +351,7 @@ def generationSettingsPage():
 
 def brokenPage():
     while None in currentSettings.values():
-        userInput = input("S: Settings G: Generation Settings P: Profiles D: Model Directory\nenter a prompt: ")
+        userInput = input("S: Settings G: Generation Settings P: Profiles D: Model Directory I: Image Directory\nenter a prompt: ")
         if userInput.lower() == "s":
             settingsPage()
             continue
@@ -475,9 +482,9 @@ def gradeImage(images, prompts, numbers):
         padding=True,
         return_tensors="pt",
     ).to("cuda")
-    with lock:
+    with lock, torch.no_grad():
         outputs = models[currentSettings["Image To Text"]][0](**tokens)
-    lastLogits = outputs.logits[:, -1, :]
+        lastLogits = outputs.logits[:, -1, :]
     bests = [(float("-inf"), None),(float("-inf"), None),(float("-inf"), None),None]
     for image, row in zip(images, lastLogits):
         score = 0
@@ -598,6 +605,7 @@ def pipeLine(input):
                         bests[j], bests[j+1] = bests[j+1], bests[j]
                     else:
                         break
+    del bests [-1]
     for i, (_, img) in enumerate(bests):
         if img is not None:
             img.save(imageDirectory / f"{datetime.now().strftime("%Y%m%d_%H%M%S")}-{i+1}.png")
@@ -614,15 +622,29 @@ if currentProfile not in profiles:
     profiles[currentProfile] = {
         "Text To Text": "Qwen/Qwen2.5-VL-3B-Instruct",
         "Text To Image": "stable-diffusion-v1-5/stable-diffusion-v1-5",
-        "Image To Text": "Qwen/Qwen2.5-VL-3B-Instruct",
+        "Image To Text": "Qwen/Qwen2.5-VL-3B-Instruct"
     }
-    generationProfiles["defult"] = {
+    generationProfiles[currentProfile] = {
         "Total Images": 200,
         "Text Batch": 25,
         "Image Batch": 10,
         "Grade Batch": 10,
         "Before Use Location" : "vram"
     }
+if "big" not in profiles:
+    profiles["big"] = {
+        "Text To Text": "Qwen/Qwen2.5-14B-Instruct",
+        "Text To Image": "stabilityai/stable-diffusion-xl-base-1.0",
+        "Image To Text": "Qwen/Qwen2.5-VL-7B-Instruct"
+    }
+    generationProfiles["big"] = {
+        "Total Images": 300,
+        "Text Batch": 10,
+        "Image Batch": 5,
+        "Grade Batch": 3,
+        "Before Use Location" : "disk"
+    }
+
 
 if directoryFile.is_file():
     loadDirectory()
@@ -634,7 +656,7 @@ else:
     imageDirectory = appDataPath / "images"
 directory.mkdir(parents=True, exist_ok=True)
 imageDirectory.mkdir(parents=True, exist_ok=True)
-generationSettings = generationProfiles["defult"]
+generationSettings = generationProfiles[currentProfile]
 
 if loadProfileModels(currentProfile):
     currentSettings = {
@@ -651,7 +673,7 @@ if loadProfileModels(currentProfile):
 #main loop
 while True:
     brokenPage()
-    userInput = input("S: Settings G: Generation Settings P: Profiles D: Model Directory\nenter a prompt: ")
+    userInput = input("S: Settings G: Generation Settings P: Profiles D: Model Directory I: Image Directory\nenter a prompt: ")
     if userInput.lower() == "s":
         settingsPage()
         continue
